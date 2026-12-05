@@ -11,6 +11,7 @@ import re
 import shutil
 import socket
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -27,11 +28,19 @@ import requests
 import yaml
 
 
-VERSION = "v7"
+VERSION = "v7.1"
 OUTPUT_PATH = Path("output/clash.yaml")
 TEST_URL = "http://www.gstatic.com/generate_204"
 SOURCE_TIMEOUT = 25
 LATENCY_TIMEOUT_MS = 5000
+LATENCY_TEST_ROUNDS = 3
+LATENCY_KEEP_TIERS_MS = (500, 800, 1000, 1500)
+MIN_KEEP_NODES = 10
+SPEED_TEST_URL = "https://speed.cloudflare.com/__down?bytes=1000000"
+SPEED_TEST_MAX_CANDIDATES = 30
+SPEED_TEST_TIMEOUT_S = 6
+MIN_SPEED_KBPS = 200.0
+MAX_OUTPUT_NODES = 25
 MAX_RETRIES = 3
 MAX_WORKERS = int(os.getenv("FREE_PROXY_AIRPORT_MAX_WORKERS", "24"))
 MAX_CANDIDATES = int(os.getenv("FREE_PROXY_AIRPORT_MAX_CANDIDATES", "0"))
@@ -101,6 +110,8 @@ class ProxyMetric:
     latency: int
     region: str
     health_score: float
+    success_rate: float = 1.0
+    speed_kbps: float = 0.0
 
 
 def fetch_text(url: str, retries: int = MAX_RETRIES) -> str:
@@ -417,10 +428,11 @@ def extract_mihomo_binary(archive: Path, directory: Path) -> Path:
     raise RuntimeError(f"unsupported Mihomo archive: {archive}")
 
 
-def write_benchmark_config(path: Path, proxies: list[dict[str, Any]], controller_port: int) -> None:
+def write_benchmark_config(path: Path, proxies: list[dict[str, Any]], controller_port: int) -> int:
     names = [str(proxy["name"]) for proxy in proxies]
+    mixed_port = find_free_port()
     config = {
-        "mixed-port": find_free_port(),
+        "mixed-port": mixed_port,
         "allow-lan": False,
         "mode": "rule",
         "log-level": "warning",
@@ -436,6 +448,7 @@ def write_benchmark_config(path: Path, proxies: list[dict[str, Any]], controller
         "rules": ["MATCH,BENCHMARK"],
     }
     path.write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return mixed_port
 
 
 def wait_for_controller(controller_url: str, process: subprocess.Popen[str]) -> None:
@@ -462,7 +475,7 @@ def benchmark_proxies(proxies: list[dict[str, Any]]) -> list[ProxyMetric]:
         config_path = temp_dir / "benchmark.yaml"
         controller_port = find_free_port()
         controller_url = f"http://127.0.0.1:{controller_port}"
-        write_benchmark_config(config_path, proxies, controller_port)
+        mixed_port = write_benchmark_config(config_path, proxies, controller_port)
 
         process = subprocess.Popen(
             [str(engine), "-d", str(temp_dir), "-f", str(config_path)],
@@ -472,6 +485,9 @@ def benchmark_proxies(proxies: list[dict[str, Any]]) -> list[ProxyMetric]:
         try:
             wait_for_controller(controller_url, process)
             metrics = run_delay_tests(controller_url, proxies)
+            metrics = apply_latency_tiers(metrics)
+            metrics = run_speed_tests(controller_url, mixed_port, metrics)
+            metrics.sort(key=lambda item: item.health_score, reverse=True)
         finally:
             process.terminate()
             try:
@@ -510,16 +526,96 @@ def test_single_proxy(controller_url: str, proxy: dict[str, Any]) -> ProxyMetric
         f"{controller_url}/proxies/{quote(name, safe='')}/delay"
         f"?timeout={LATENCY_TIMEOUT_MS}&url={quote(TEST_URL, safe='')}"
     )
-    response = requests.get(url, timeout=(LATENCY_TIMEOUT_MS / 1000) + 3)
-    if response.status_code != 200:
+    delays: list[int] = []
+    for _ in range(LATENCY_TEST_ROUNDS):
+        try:
+            response = requests.get(url, timeout=(LATENCY_TIMEOUT_MS / 1000) + 3)
+        except Exception:
+            continue
+        if response.status_code != 200:
+            continue
+        try:
+            latency = int(response.json().get("delay", 0))
+        except Exception:
+            continue
+        if 0 < latency <= LATENCY_TIMEOUT_MS:
+            delays.append(latency)
+    if not delays:
         return None
-    data = response.json()
-    latency = int(data.get("delay", 0))
-    if latency <= 0 or latency > LATENCY_TIMEOUT_MS:
-        return None
+    latency = int(statistics.median(delays))
+    success_rate = len(delays) / LATENCY_TEST_ROUNDS
     region = detect_region(name)
-    score = health_score(name, latency, region)
-    return ProxyMetric(proxy=proxy, latency=latency, region=region, health_score=score)
+    score = health_score(name, latency, region, success_rate=success_rate)
+    return ProxyMetric(
+        proxy=proxy,
+        latency=latency,
+        region=region,
+        health_score=score,
+        success_rate=success_rate,
+    )
+
+
+def apply_latency_tiers(metrics: list[ProxyMetric]) -> list[ProxyMetric]:
+    for tier in LATENCY_KEEP_TIERS_MS:
+        kept = [item for item in metrics if item.latency <= tier]
+        if len(kept) >= MIN_KEEP_NODES:
+            print(f"[INFO] latency tier <={tier}ms kept={len(kept)}/{len(metrics)}")
+            return kept
+    print(f"[INFO] latency tiers exhausted; keeping all {len(metrics)} tested nodes")
+    return metrics
+
+
+def run_speed_tests(controller_url: str, mixed_port: int, metrics: list[ProxyMetric]) -> list[ProxyMetric]:
+    if not metrics:
+        return metrics
+    ordered = sorted(metrics, key=lambda item: item.latency)
+    candidates = ordered[:SPEED_TEST_MAX_CANDIDATES]
+    proxy_url = f"http://127.0.0.1:{mixed_port}"
+    for metric in candidates:
+        name = str(metric.proxy["name"])
+        try:
+            requests.put(
+                f"{controller_url}/proxies/BENCHMARK",
+                json={"name": name},
+                timeout=5,
+            )
+            start = time.perf_counter()
+            downloaded = 0
+            with requests.get(
+                SPEED_TEST_URL,
+                proxies={"http": proxy_url, "https": proxy_url},
+                timeout=SPEED_TEST_TIMEOUT_S,
+                stream=True,
+            ) as response:
+                if response.status_code != 200:
+                    continue
+                for chunk in response.iter_content(chunk_size=65536):
+                    downloaded += len(chunk)
+                    if time.perf_counter() - start > SPEED_TEST_TIMEOUT_S:
+                        break
+            elapsed = time.perf_counter() - start
+            if downloaded > 0 and elapsed > 0:
+                metric.speed_kbps = downloaded / elapsed / 1024.0
+                metric.health_score = health_score(
+                    name,
+                    metric.latency,
+                    metric.region,
+                    success_rate=metric.success_rate,
+                    speed_kbps=metric.speed_kbps,
+                )
+                print(f"[SPEED] {name} {metric.speed_kbps:.0f} KB/s")
+        except Exception as exc:
+            print(f"[SPEED] {name} failed: {exc}")
+            continue
+    tested = [item for item in candidates if item.speed_kbps > 0]
+    fast = [item for item in tested if item.speed_kbps >= MIN_SPEED_KBPS]
+    if len(fast) >= MIN_KEEP_NODES:
+        print(f"[INFO] speed filter >={MIN_SPEED_KBPS} KB/s kept={len(fast)}")
+        return fast
+    if tested:
+        print(f"[INFO] speed filter relaxed; keeping {len(tested)} speed-tested nodes")
+        return tested
+    return metrics
 
 
 def detect_region(name: str) -> str:
@@ -574,10 +670,16 @@ def region_bonus(region: str) -> int:
     return 1
 
 
-def health_score(name: str, latency: int, region: str) -> float:
-    stability_seed = int(hashlib.sha256(name.encode("utf-8")).hexdigest()[:12], 16)
-    stability = random.Random(stability_seed).random()
-    return (1 / latency) * 0.6 + region_bonus(region) * 0.3 + stability * 0.1
+def health_score(
+    name: str,
+    latency: int,
+    region: str,
+    success_rate: float = 1.0,
+    speed_kbps: float = 0.0,
+) -> float:
+    latency_part = (1000.0 / max(latency, 1)) * 0.4
+    speed_part = min(speed_kbps / 1000.0, 2.0) * 0.25
+    return latency_part + success_rate * 0.25 + speed_part + region_bonus(region) * 0.1
 
 
 def low_latency_pool(metrics: list[ProxyMetric]) -> list[str]:
@@ -750,6 +852,9 @@ def print_summary(total_nodes: int, candidates: int, metrics: list[ProxyMetric])
     print(f"[SUMMARY] passed_latency_test={len(metrics)}")
     print(f"[SUMMARY] region_HK={hk_count} region_JP={jp_count} region_US={us_count}")
     print(f"[SUMMARY] avg_latency_ms={avg_latency}")
+    sped = [item.speed_kbps for item in metrics if item.speed_kbps > 0]
+    avg_speed = round(sum(sped) / len(sped), 1) if sped else 0
+    print(f"[SUMMARY] avg_speed_kbps={avg_speed}")
     print(f"[SUMMARY] output={OUTPUT_PATH}")
 
 
@@ -773,6 +878,9 @@ def main() -> None:
         print("[WARN] no live or previous nodes; using DIRECT-FALLBACK degraded config")
 
     metrics.sort(key=lambda item: item.health_score, reverse=True)
+    if len(metrics) > MAX_OUTPUT_NODES:
+        print(f"[INFO] capping output to top {MAX_OUTPUT_NODES} of {len(metrics)} nodes")
+        metrics = metrics[:MAX_OUTPUT_NODES]
     config = build_config(metrics)
     validate_config(config)
     write_config(config)
