@@ -7,7 +7,7 @@ unified-delay: true
 tcp-concurrent: true
 global-client-fingerprint: chrome
 generated-by: free-proxy-airport-v7.1
-generated-at: '2026-12-06T11:16:12.356080+00:00'
+generated-at: '2026-12-06T19:26:55.704078+00:00'
 proxies:
 - name: 🇺🇸 美国 | USA
   server: 64.225.121.21
@@ -23,14 +23,6 @@ proxies:
     headers:
       Host: 6t.us.ci
   udp: true
-- name: 🇨🇦 加拿大 | CAN
-  server: 66.154.102.29
-  port: 8444
-  type: hysteria2
-  password: Hy2@66.154.102.29#Secure
-  auth: Hy2@66.154.102.29#Secure
-  sni: www.microsoft.com
-  skip-cert-verify: true
 - name: 🇺🇸 美国 | USA 10
   server: 203.88.123.113
   port: 443
@@ -45,6 +37,14 @@ proxies:
     headers:
       Host: 8t.de5.net
   udp: true
+- name: 🇨🇦 加拿大 | CAN
+  server: 66.154.102.29
+  port: 8444
+  type: hysteria2
+  password: Hy2@66.154.102.29#Secure
+  auth: Hy2@66.154.102.29#Secure
+  sni: www.microsoft.com
+  skip-cert-verify: true
 - type: ss
   name: ❓未知丨yoyapai.com (2)
   server: 202.50.253.99
@@ -143,8 +143,8 @@ proxy-groups:
   type: url-test
   proxies:
   - 🇺🇸 美国 | USA
-  - 🇨🇦 加拿大 | CAN
   - 🇺🇸 美国 | USA 10
+  - 🇨🇦 加拿大 | CAN
   - ❓未知丨yoyapai.com (2)
   - ❓未知丨yoyapai.com (23)
   - ❓未知丨yoyapai.com (17)
@@ -161,8 +161,8 @@ proxy-groups:
   type: url-test
   proxies:
   - 🇺🇸 美国 | USA
-  - 🇨🇦 加拿大 | CAN
   - 🇺🇸 美国 | USA 10
+  - 🇨🇦 加拿大 | CAN
   - ❓未知丨yoyapai.com (2)
   - ❓未知丨yoyapai.com (23)
   url: http://www.gstatic.com/generate_204
@@ -171,8 +171,8 @@ proxy-groups:
   type: url-test
   proxies:
   - 🇺🇸 美国 | USA
-  - 🇨🇦 加拿大 | CAN
   - 🇺🇸 美国 | USA 10
+  - 🇨🇦 加拿大 | CAN
   - ❓未知丨yoyapai.com (2)
   - ❓未知丨yoyapai.com (23)
   url: http://www.gstatic.com/generate_204
@@ -188,8 +188,8 @@ proxy-groups:
   type: url-test
   proxies:
   - 🇺🇸 美国 | USA
-  - 🇨🇦 加拿大 | CAN
   - 🇺🇸 美国 | USA 10
+  - 🇨🇦 加拿大 | CAN
   url: http://www.gstatic.com/generate_204
   interval: 120
 - name: FALLBACK
