@@ -7,7 +7,7 @@ unified-delay: true
 tcp-concurrent: true
 global-client-fingerprint: chrome
 generated-by: free-proxy-airport-v7.1
-generated-at: '2026-12-13T16:23:55.628135+00:00'
+generated-at: '2026-12-14T06:37:20.244549+00:00'
 proxies:
 - type: ss
   name: 🇯🇵JP日本丨yoyapai.com (4)
@@ -199,7 +199,7 @@ proxy-groups:
   proxies:
   - 🇯🇵JP日本丨yoyapai.com (4)
   - 🇺🇸 美国 | USA 2
-  - 🇺🇸 美国 | USA
+  - 🇺🇸 美国 | USA 15
   url: http://www.gstatic.com/generate_204
   interval: 120
 - name: FALLBACK
